@@ -44,10 +44,16 @@ class MultilingualPreparationTests(unittest.TestCase):
             transcript = work / "transcript.txt"
             transcript.write_text("a2 中文转写\n", encoding="utf-8")
             aishell2 = work / "aishell2.jsonl"
+            # The server's resampling-enabled converter extends the original
+            # 16-kHz-only CLI. Preserve that user extension and test both forms.
+            help_result = subprocess.run([sys.executable, str(ROOT / "scripts/prepare_aishell2_manifest.py"), "--help"],
+                                         check=True, capture_output=True, text=True)
+            resample_args = (["--resampled-root", str(work / "resampled")]
+                             if "--resampled-root" in help_result.stdout else [])
             _run(
                 "prepare_aishell2_manifest.py",
                 "--transcript", str(transcript), "--wav-root", str(wav_root),
-                "--output", str(aishell2), "--report", str(work / "a2.report.json"),
+                "--output", str(aishell2), "--report", str(work / "a2.report.json"), *resample_args,
             )
             english = work / "english.jsonl"
             _jsonl(english, [{"key": "librispeech:e1", "source": "e1.flac", "target": "HELLO WORLD"}])

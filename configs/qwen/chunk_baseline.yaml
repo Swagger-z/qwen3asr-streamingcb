@@ -1,0 +1,13 @@
+backend:
+  model: Qwen/Qwen3-ASR-0.6B
+  language: Chinese
+  gpu_memory_utilization: 0.8
+  max_new_tokens: 64
+
+streaming:
+  sample_rate: 16000
+  unfixed_chunk_num: 2
+  unfixed_token_num: 5
+
+experiment:
+  chunk_ms: [250, 500, 100, 2000]

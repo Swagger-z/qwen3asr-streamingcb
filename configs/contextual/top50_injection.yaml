@@ -1,0 +1,46 @@
+backend:
+  model: Qwen/Qwen3-ASR-0.6B
+  language: null
+  gpu_memory_utilization: 0.8
+  max_new_tokens: 64
+  contextual_token_bias_adapter: true
+
+session:
+  sample_rate: 16000
+  chunk_size_ms: 2000
+  base_rollback_tokens: 5
+  max_rollback_tokens: 32
+  unfixed_chunk_num: 2
+  enter_threshold: 0.55
+  exit_threshold: 0.35
+  active_ttl_chunks: 3
+  confirmed_ttl_chunks: 2
+  retrieval_top_k: 50
+  prompt_top_k: 0
+  token_bias_bonus: 2.0
+  token_bias_max_bonus: 4.0
+  enable_token_bias: true
+  enable_transcript_probe: false
+  stateful_transcript_probe: true
+  enable_adaptive_lookahead: false
+  lookahead_ms: 200
+  uncertainty_low: 0.45
+  uncertainty_high: 0.75
+  max_effective_context_ms: 2200
+  enable_candidate_injection: true
+  enable_cross_attention_gate: false
+
+candidate_injection:
+  refresh_ms: 2000
+  max_candidates: 50
+  calibrator: artifacts/context_bias/calibrator.json
+  index: artifacts/glclap/index_10k.npz
+  glclap_config: configs/glclap/qwen_post_projector_frozen.yaml
+  retrieval_checkpoint: artifacts/glclap/best.pt
+  gate_checkpoint: null
+  fusion_checkpoint: null
+  recent_audio_ms: 2000
+  left_overlap_ms: 200
+
+runtime:
+  feed_step_ms: 100

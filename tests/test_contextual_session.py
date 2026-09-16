@@ -6,6 +6,8 @@ import unittest
 
 from asr.contextual.catalog import HotwordCatalog
 from asr.contextual.session import ContextualSessionConfig, ContextualStreamingSession
+from asr.contextual.glclap import RetrievalBatch, RetrievalHit
+from asr.contextual.injection import GLCLAPCandidateProvider, PlattCalibrator
 from asr.contextual.types import HotwordEntry
 from tests.fakes import ScriptedBackend
 
@@ -57,6 +59,38 @@ class ContextualSessionTests(unittest.TestCase):
         self.assertEqual(session.chunk_id, 0)
         result = session.step([0.0])
         self.assertEqual(result.chunk_id, 0)
+
+    def test_request_local_snapshot_reaches_backend_and_seeds_bias(self) -> None:
+        class RetrievalSession:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def step(self, _chunk):
+                self.calls += 1
+                return (RetrievalBatch(
+                    accumulated_audio_sec=float(self.calls), frame_count=3,
+                    hits=(RetrievalHit("long", 1.0, 1, 2, "longword"),),
+                    chunk_id=self.calls - 1,
+                ),)
+
+            def reset(self):
+                self.calls = 0
+
+        catalog = HotwordCatalog([HotwordEntry(id="long", text="longword")])
+        backend = ScriptedBackend(["longword"])
+        provider = GLCLAPCandidateProvider(catalog, PlattCalibrator(0, 2), refresh_ms=1000)
+        config = ContextualSessionConfig(
+            sample_rate=10, chunk_size_ms=100, unfixed_chunk_num=0,
+            enable_transcript_probe=False, enable_candidate_injection=True,
+        )
+        session = ContextualStreamingSession(
+            backend, catalog, config, candidate_provider=provider,
+            retrieval_session=RetrievalSession(),
+        )
+        session.step([0.0])
+        snapshot = backend.calls[0]["candidate_snapshot"]
+        self.assertEqual(snapshot.candidates[0].id, "long")
+        self.assertTrue(backend.calls[0]["has_logits_processor"])
 
 
 if __name__ == "__main__":

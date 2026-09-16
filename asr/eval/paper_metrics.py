@@ -47,19 +47,35 @@ def partitioned_error_counts(
     hotwords: Iterable[str],
     character: bool | None = None,
 ) -> dict[str, int]:
-    """Partition edit errors by whether the affected unit belongs to a hotword."""
+    """Partition edits by exact hotword occurrence spans in the reference.
+
+    Insertions strictly inside one occurrence are biased; boundary/outside
+    insertions are unbiased (hallucinated phrases are also counted by FAR).
+    Overlapping/repeated occurrences mark the union of their reference units.
+    """
 
     if character is None:
         character = " " not in normalize_metric_text(reference)
     ref = metric_tokens(reference, character)
     hyp = metric_tokens(hypothesis, character)
-    bias_units = {token for hotword in hotwords for token in metric_tokens(hotword, character)}
+    spans: list[set[int]] = [set() for _ in ref]
+    span_id = 0
+    for phrase in {tuple(metric_tokens(word, character)) for word in hotwords}:
+        if not phrase:
+            continue
+        for start in range(len(ref) - len(phrase) + 1):
+            if tuple(ref[start:start + len(phrase)]) == phrase:
+                for index in range(start, start + len(phrase)):
+                    spans[index].add(span_id)
+                span_id += 1
     counts = {"biased_ref": 0, "biased_errors": 0, "unbiased_ref": 0, "unbiased_errors": 0}
+    position = 0
     for operation, ref_token, hyp_token in _alignment(ref, hyp):
-        token = ref_token if ref_token is not None else hyp_token
-        biased = token in bias_units
+        biased = bool(spans[position]) if ref_token is not None else (
+            0 < position < len(ref) and bool(spans[position - 1] & spans[position]))
         if ref_token is not None:
             counts["biased_ref" if biased else "unbiased_ref"] += 1
+            position += 1
         if operation != "match":
             counts["biased_errors" if biased else "unbiased_errors"] += 1
     return counts
@@ -80,6 +96,5 @@ def evaluate_paper_records(records: Sequence[Mapping[str, Any]]) -> dict[str, fl
             totals[key] += value
     result["bwer"] = totals["biased_errors"] / max(1, totals["biased_ref"])
     result["uwer"] = totals["unbiased_errors"] / max(1, totals["unbiased_ref"])
-    return result
-
     result.update(streaming_aggregates(records))
+    return result

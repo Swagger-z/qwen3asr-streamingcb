@@ -56,7 +56,11 @@ class OnlineRunnerTests(unittest.TestCase):
         self.assertEqual(result.stdout.count("scripts/decode_streaming_retrieval.py"), 1)
 
     def test_aligner_is_opt_in_and_original_skips_boundary(self):
-        result = self.run_script("stage0", "stage1", RUN_ALIGNER="1", DATASETS="original")
+        # The server may already contain the default aligned test manifest.
+        # Use an absent fixture path so this test really exercises generation.
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_script("stage0", "stage1", RUN_ALIGNER="1", DATASETS="original",
+                                     ALIGNED_MANIFEST=(Path(directory) / "missing.jsonl").as_posix())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("scripts/align_hotword_manifest.py", result.stdout)
         self.assertNotIn("scripts/build_boundary_stress.py", result.stdout)

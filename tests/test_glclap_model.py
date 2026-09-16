@@ -95,8 +95,10 @@ class GLCLAPModelTests(unittest.TestCase):
         self.assertEqual(self.thinker.audio_tower.forward_calls, 3)
         self.assertEqual([tuple(item.post_projector.shape) for item in packed], [(3, 1024), (5, 1024)])
         for expected, actual in zip(serial, packed):
-            self.assertTrue(torch.allclose(expected.pre_projector, actual.pre_projector))
-            self.assertTrue(torch.allclose(expected.post_projector, actual.post_projector))
+            # Packed/serial GEMMs may differ at FP32 rounding scale, especially
+            # near zero (observed max absolute difference 2.54e-7 on Linux CPU).
+            torch.testing.assert_close(expected.pre_projector, actual.pre_projector, rtol=1e-5, atol=1e-6)
+            torch.testing.assert_close(expected.post_projector, actual.post_projector, rtol=1e-5, atol=1e-6)
 
     def test_training_forward_exposes_all_ddp_trainables(self) -> None:
         model = GLCLAPRetrieverModel(self.encoder, mode="qwen_post_projector_frozen")

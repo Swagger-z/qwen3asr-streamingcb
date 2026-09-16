@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 from asr.backends.qwen3 import StreamingLLMBackend
 
 from .candidates import CandidateManager
 from .catalog import HotwordCatalog
 from .commit import CommitController
+from .injection import CandidateInjectionSnapshot, StreamingCandidateProvider
+from .cross_attention_runtime import CandidateGateRuntime
 from .probes import AcousticProbe, TranscriptProbe
 from .retriever import CTCPosteriorTrieRetriever
 from .token_bias import SparseTokenBias
 from .trace import TraceWriter
-from .types import HotwordEntry, RetrievalUpdate, StreamingResult
+from .types import CandidateEvidence, HotwordEntry, RetrievalUpdate, StreamingResult
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,8 @@ class ContextualSessionConfig:
     uncertainty_low: float = 0.45
     uncertainty_high: float = 0.75
     max_effective_context_ms: int = 2000
+    enable_candidate_injection: bool = False
+    enable_cross_attention_gate: bool = False
 
     def __post_init__(self) -> None:
         if self.sample_rate <= 0 or self.chunk_size_ms <= 0:
@@ -65,6 +69,9 @@ class ContextualStreamingSession:
         static_context: str = "",
         acoustic_probe: AcousticProbe | None = None,
         acoustic_retriever: CTCPosteriorTrieRetriever | None = None,
+        candidate_provider: StreamingCandidateProvider | None = None,
+        retrieval_session: Any | None = None,
+        candidate_gate_runtime: CandidateGateRuntime | None = None,
         trace_writer: TraceWriter | None = None,
     ) -> None:
         self.backend = backend
@@ -76,6 +83,15 @@ class ContextualStreamingSession:
         self.acoustic_retriever = acoustic_retriever
         if (acoustic_probe is None) != (acoustic_retriever is None):
             raise ValueError("acoustic_probe and acoustic_retriever must be provided together")
+        if (candidate_provider is None) != (retrieval_session is None):
+            raise ValueError("candidate_provider and retrieval_session must be provided together")
+        if self.config.enable_candidate_injection and candidate_provider is None:
+            raise ValueError("candidate injection is enabled but no provider/session was supplied")
+        if self.config.enable_cross_attention_gate and candidate_gate_runtime is None:
+            raise ValueError("cross-attention gate is enabled but no runtime was supplied")
+        self.candidate_provider = candidate_provider
+        self.retrieval_session = retrieval_session
+        self.candidate_gate_runtime = candidate_gate_runtime
         self.trace_writer = trace_writer
         self.candidates = self._new_candidate_manager()
         self.commit = CommitController(
@@ -111,6 +127,8 @@ class ContextualStreamingSession:
         self._last_result = self._empty_result()
         self._pending_enabled_ids: set[str] | None = None
         self._pending_overlay: tuple[HotwordEntry, ...] = ()
+        self._candidate_snapshot: CandidateInjectionSnapshot | None = None
+        self._snapshot_bias_ids: set[str] = set()
 
     def _new_candidate_manager(self) -> CandidateManager:
         return CandidateManager(
@@ -193,6 +211,35 @@ class ContextualStreamingSession:
         previous_ids = list(self._raw_token_ids)
         previous_count = len(previous_ids)
 
+        if self.config.enable_candidate_injection:
+            batches = self.retrieval_session.step(chunk)
+            for batch in batches:
+                self._candidate_snapshot = self.candidate_provider.observe(batch)
+                if self.config.enable_cross_attention_gate:
+                    gates = self.candidate_gate_runtime.predict(self._audio_accum, self._candidate_snapshot)
+                    self._candidate_snapshot = self._candidate_snapshot.with_gates(
+                        gates, self.candidate_gate_runtime.checkpoint_hash
+                    )
+                bias_candidates = self._candidate_snapshot.bias_candidates()
+                current_ids = {item.id for item in bias_candidates}
+                self.candidates.apply(
+                    RetrievalUpdate(
+                        active=tuple(
+                            CandidateEvidence(
+                                hotword_id=item.id,
+                                confidence=item.calibrated_confidence,
+                                start_frame=item.peak_frame,
+                                anchor_token=previous_count,
+                            )
+                            for item in bias_candidates
+                        ),
+                        rejected_ids=tuple(sorted(self._snapshot_bias_ids - current_ids)),
+                    ),
+                    self._chunk_id,
+                    previous_count,
+                )
+                self._snapshot_bias_ids = current_ids
+
         if self.acoustic_probe is not None and self.acoustic_retriever is not None:
             probe_chunk = self.acoustic_probe.process_pcm(chunk, self._chunk_id)
             if probe_chunk is not None:
@@ -211,8 +258,12 @@ class ContextualStreamingSession:
         context = self._render_context()
         confidence = self.candidates.confidence_by_id()
         logits_processor = (
-            self.token_bias.processor(confidence)
-            if self.config.enable_token_bias and confidence
+            self.token_bias.processor(
+                confidence,
+                candidate_snapshot=self._candidate_snapshot,
+                seed_token_ids=previous_ids[:decode_rollback],
+            )
+            if self.config.enable_token_bias and (confidence or self._candidate_snapshot is not None)
             else None
         )
         decoded = self.backend.decode_accumulated(
@@ -220,8 +271,16 @@ class ContextualStreamingSession:
             context=context,
             prefix_text=prefix_text,
             logits_processor=logits_processor,
+            candidate_snapshot=self._candidate_snapshot,
         )
         new_ids = [int(token) for token in self.backend.tokenizer.encode(decoded.raw_text)]
+        seed_ids = previous_ids[:decode_rollback]
+        generated_ids = new_ids[len(seed_ids):] if new_ids[:len(seed_ids)] == seed_ids else new_ids
+        biased_token_trace = (
+            logits_processor.selected_token_trace(generated_ids)
+            if logits_processor is not None and hasattr(logits_processor, "selected_token_trace")
+            else ()
+        )
 
         if self.transcript_probe is not None:
             text_update = self.transcript_probe.observe(
@@ -273,6 +332,14 @@ class ContextualStreamingSession:
                 "revision_count_total": self._revision_count,
                 "prompt_hotword_ids": [entry.id for entry in self.candidates.prompt_entries()],
                 "prompt_token_count": len(tuple(self.backend.tokenizer.encode(context))),
+                "candidate_snapshot": (
+                    self._candidate_snapshot.to_dict() if self._candidate_snapshot is not None else None
+                ),
+                "biased_tokens": biased_token_trace,
+                "cross_attention": (
+                    dict(self.candidate_gate_runtime.last_metrics)
+                    if self.candidate_gate_runtime is not None else None
+                ),
                 "active_state_count": (
                     self.acoustic_retriever.active_state_count if self.acoustic_retriever is not None else 0
                 ),
@@ -382,6 +449,14 @@ class ContextualStreamingSession:
             self.acoustic_probe.reset()
         if self.acoustic_retriever is not None:
             self.acoustic_retriever.reset()
+        if self.candidate_provider is not None:
+            self.candidate_provider.reset()
+        if self.retrieval_session is not None:
+            self.retrieval_session.reset()
+        if self.candidate_gate_runtime is not None:
+            self.candidate_gate_runtime.reset()
+        self._candidate_snapshot = None
+        self._snapshot_bias_ids.clear()
         self._last_result = self._empty_result()
 
     @staticmethod

@@ -44,6 +44,12 @@ validate_aligned_manifest = "scripts.validate_aligned_manifest:main"
 build_glclap_index = "scripts.build_glclap_index:main"
 decode_streaming_retrieval = "scripts.decode_streaming_retrieval:main"
 eval_hotword_retrieval = "scripts.eval_hotword_retrieval:main"
+fit_candidate_calibrator = "scripts.fit_candidate_calibrator:main"
+prepare_context_bias_training = "scripts.prepare_context_bias_training:main"
+run_prompt_injection_experiment = "scripts.run_prompt_injection_experiment:main"
+train_context_bias_sidecar = "scripts.train_context_bias_sidecar:main"
+evaluate_injection_guardrails = "scripts.evaluate_injection_guardrails:main"
+smoke_vllm_token_bias = "scripts.smoke_vllm_token_bias:main"
 
 [tool.setuptools.packages.find]
 include = ["asr*", "scripts*"]

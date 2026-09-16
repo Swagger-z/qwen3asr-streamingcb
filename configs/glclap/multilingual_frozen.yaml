@@ -10,18 +10,18 @@ loss:
   local_weight: 1.0
 
 training:
-  epochs: 10
+  epochs: 100
   adapter_lr: 0.0003
   projector_lr: 0.00003
   weight_decay: 0.01
   warmup_ratio: 0.05
   grad_clip: 1.0
   bf16: true
-  micro_batch_size: 8
+  micro_batch_size: 48
   global_batch_size: 384
   audio_batching: packed
   audio_loader_workers: 4
-  text_cache_max_entries: 30000
+  text_cache_max_entries: 50000
   text_cache_batch_size: 1024
   prewarm_text_cache: true
   negative_count: 4095

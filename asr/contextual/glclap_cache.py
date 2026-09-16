@@ -167,7 +167,12 @@ class FrozenTextEmbeddingCache:
                 device=next(model.adapters.parameters()).device,
                 dtype=next(model.encoder.token_embedding.parameters()).dtype,
             )
-        if self.max_entries == 0:
+
+        unique = list(dict.fromkeys(texts))
+
+        # 当前 batch 的文本必须全部保留，不能在编码其他文本时被 LRU 淘汰。
+        # 当一个 batch 本身超过缓存容量时，直接绕过缓存。
+        if self.max_entries == 0 or len(unique) > self.max_entries:
             tokens = processor.tokenizer(
                 list(texts),
                 add_special_tokens=False,
@@ -175,11 +180,18 @@ class FrozenTextEmbeddingCache:
                 return_tensors="pt",
             )
             device = next(model.adapters.parameters()).device
-            return model.encoder.embed_text(
-                tokens["input_ids"].to(device),
-                tokens["attention_mask"].to(device),
-            )
-        missing = [text for text in dict.fromkeys(texts) if text not in self._values]
+            with torch.no_grad():
+                return model.encoder.embed_text(
+                    tokens["input_ids"].to(device),
+                    tokens["attention_mask"].to(device),
+                )
+
+        for text in unique:
+            if text in self._values:
+                self._values.move_to_end(text)
+
+        missing = [text for text in unique if text not in self._values]
+
         self.misses += len(missing)
         self.hits += len(texts) - len(missing)
         if missing:

@@ -21,6 +21,7 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
+from tqdm.auto import tqdm
 
 from asr.audio_io import read_wav_mono_array
 from asr.config import load_config, require_mapping
@@ -257,6 +258,8 @@ def _evaluate(
     packed_audio: bool,
     rank: int = 0,
     world_size: int = 1,
+    show_progress: bool = False,
+    progress_desc: str = "validation",
 ) -> dict[str, float | int]:
     """Evaluate a fixed held-out set with loss and local retrieval ranks."""
 
@@ -276,8 +279,20 @@ def _evaluate(
     }
     seen = 0
     num_batches = 0
+    eval_total_batches = math.ceil(len(records) / batch_size) if records else 0
+    eval_batches = batched(records, batch_size)
     with torch.inference_mode():
-        for batch_index, batch_records in enumerate(batched(records, batch_size)):
+        for batch_index, batch_records in enumerate(
+            tqdm(
+                eval_batches,
+                total=eval_total_batches,
+                desc=progress_desc,
+                unit="batch",
+                dynamic_ncols=True,
+                leave=False,
+                disable=not show_progress,
+            )
+        ):
             transcripts = [manifest_target(record) for record in batch_records]
             positive_groups = [
                 annotated_entity_positives(record, language=language)
@@ -597,7 +612,12 @@ def main() -> None:
         language: SharedNegativeSampler(vocabulary, language=language)
         for language, vocabulary in negative_vocabularies.items()
     }
-    required_languages = set(records.languages) | {
+    # Cache ManifestDataset metadata once.  The properties return fresh tuples,
+    # so repeatedly accessing records.languages inside a per-sample generator is
+    # catastrophically expensive for million-scale manifests.
+    record_languages = records.languages
+    record_corpora = records.corpora
+    required_languages = set(record_languages) | {
         dataset.language for dataset in validation_sets
     }
     missing_negative_languages = required_languages - set(negative_samplers)
@@ -616,7 +636,11 @@ def main() -> None:
             for parameter in model.retrieval_projector.parameters():
                 parameter.requires_grad_(True)
         training_model = torch.nn.parallel.DistributedDataParallel(
-            model, device_ids=[local_rank], output_device=local_rank, broadcast_buffers=False
+            model,
+            device_ids=[local_rank],
+            output_device=local_rank,
+            broadcast_buffers=False,
+            find_unused_parameters=True,
         )
 
     adapter_lr = float(train_cfg.get("adapter_lr", 3e-4))
@@ -781,6 +805,18 @@ def main() -> None:
     if eval_batch_size <= 0:
         raise ValueError("evaluation.batch_size must be positive")
     last_eval_global_step = -1
+    progress_update_interval = int(train_cfg.get("progress_update_interval", 10))
+    if progress_update_interval <= 0:
+        raise ValueError("training.progress_update_interval must be positive")
+
+    if is_main_process:
+        tqdm.write(
+            "[train] "
+            f"epochs={epochs}, samples/epoch={epoch_sample_count}, "
+            f"batches/rank/epoch={batches_per_epoch}, updates/epoch={updates_per_epoch}, "
+            f"micro_batch={micro_batch}, grad_accum={grad_accum}, "
+            f"global_batch={global_batch_size}, world_size={world_size}"
+        )
 
     def checkpoint_training_state() -> dict[str, Any]:
         return {
@@ -825,6 +861,8 @@ def main() -> None:
                 packed_audio=packed_audio,
                 rank=rank,
                 world_size=world_size,
+                show_progress=is_main_process,
+                progress_desc=f"valid {dataset.name}",
             )
             if distributed:
                 dataset_metrics = _merge_distributed_validation(dataset_metrics, device)
@@ -848,7 +886,7 @@ def main() -> None:
                 **metrics,
             }
             line = json.dumps(event, ensure_ascii=False, sort_keys=True)
-            print(line, flush=True)
+            tqdm.write(line)
             log_stream.write(line + "\n")
             log_stream.flush()
             if improved:
@@ -880,10 +918,17 @@ def main() -> None:
                 epoch=epoch,
                 samples_per_epoch=configured_epoch_samples or None,
             )
-            epoch_corpus_counts = scheduled_corpus_counts(epoch_indices, records.corpora)
-            epoch_language_counts = dict(
-                sorted(Counter(records.languages[index] for index in epoch_indices).items())
-            )
+            # These statistics are only written by rank 0 at epoch end.  Do not
+            # recompute them on every DDP rank, and never call records.languages
+            # once per sample (that property materializes a new tuple each time).
+            if is_main_process:
+                epoch_corpus_counts = scheduled_corpus_counts(epoch_indices, record_corpora)
+                epoch_language_counts = dict(
+                    sorted(Counter(record_languages[index] for index in epoch_indices).items())
+                )
+            else:
+                epoch_corpus_counts = {}
+                epoch_language_counts = {}
             optimizer.zero_grad(set_to_none=True)
             running = torch.zeros(4, dtype=torch.float64, device=device)
             performance = {
@@ -897,8 +942,17 @@ def main() -> None:
             rank_indices = shard_epoch_records(
                 epoch_indices, world_size=world_size, rank=rank
             )
-            epoch_batches = list(batched(rank_indices, micro_batch))
-            for batch_index, batch_indices in enumerate(epoch_batches):
+            num_epoch_batches = math.ceil(len(rank_indices) / micro_batch)
+            progress_bar = tqdm(
+                batched(rank_indices, micro_batch),
+                total=num_epoch_batches,
+                desc=f"train {epoch + 1}/{epochs}",
+                unit="batch",
+                dynamic_ncols=True,
+                leave=True,
+                disable=not is_main_process,
+            )
+            for batch_index, batch_indices in enumerate(progress_bar):
                 batch_records = records.records_at(batch_indices)
                 transcripts = [manifest_target(record) for record in batch_records]
                 languages = [
@@ -972,7 +1026,7 @@ def main() -> None:
                 performance["samples"] += len(batch_records)
                 should_step = (
                     (batch_index + 1) % grad_accum == 0
-                    or batch_index + 1 == len(epoch_batches)
+                    or batch_index + 1 == num_epoch_batches
                 )
                 sync_context = (
                     training_model.no_sync() if distributed and not should_step else nullcontext()
@@ -1022,13 +1076,27 @@ def main() -> None:
                             compute_local=train_local_enabled,
                         )
                         group_start = (batch_index // grad_accum) * grad_accum
-                        actual_accum = min(grad_accum, len(epoch_batches) - group_start)
+                        actual_accum = min(grad_accum, num_epoch_batches - group_start)
                         scaled_loss = losses.loss / actual_accum
                     scaled_loss.backward()
                 running[0] += losses.loss.detach().double()
                 running[1] += losses.global_loss.detach().double()
                 running[2] += losses.local_loss.detach().double()
                 running[3] += 1
+
+                if is_main_process and (
+                    (batch_index + 1) % progress_update_interval == 0
+                    or batch_index + 1 == num_epoch_batches
+                ):
+                    progress_bar.set_postfix(
+                        loss=f"{float(losses.loss.detach()):.4f}",
+                        global_loss=f"{float(losses.global_loss.detach()):.4f}",
+                        local_loss=f"{float(losses.local_loss.detach()):.4f}",
+                        lr=f"{optimizer.param_groups[0]['lr']:.2e}",
+                        step=global_step,
+                        samples=int(performance["samples"]),
+                    )
+
                 if should_step:
                     if distributed and model.retrieval_projector is not None and epoch < 1:
                         # DDP must register these parameters at construction;
@@ -1101,7 +1169,7 @@ def main() -> None:
                     },
                 }
                 line = json.dumps(event, ensure_ascii=False, sort_keys=True)
-                print(line, flush=True)
+                tqdm.write(line)
                 log_stream.write(line + "\n")
                 log_stream.flush()
             if validation_schedule.after_epoch():

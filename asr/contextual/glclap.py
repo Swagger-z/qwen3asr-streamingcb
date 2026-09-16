@@ -137,6 +137,21 @@ class HotwordEmbeddingIndex:
 
         return len(set(self._hotword_ids))
 
+    def embeddings_for(self, candidates: Sequence[Any]) -> np.ndarray:
+        """Return frozen ``[K,D]`` keys matching snapshot ID/variant order."""
+        rows: list[np.ndarray] = []
+        for candidate in candidates:
+            hotword_id = str(getattr(candidate, "id", getattr(candidate, "hotword_id", "")))
+            variant = str(getattr(candidate, "variant", ""))
+            matches = [index for index, item_id in enumerate(self._hotword_ids) if item_id == hotword_id]
+            if not matches:
+                raise KeyError(f"candidate {hotword_id!r} is absent from the embedding index")
+            selected = next((index for index in matches if self._variants[index] == variant), matches[0])
+            rows.append(self._keys[selected].astype(np.float32))
+        if not rows:
+            return np.empty((0, self.embedding_dim), dtype=np.float32)
+        return np.stack(rows)
+
     def to(self, device: Any) -> "HotwordEmbeddingIndex":
         """Stage a read-only fp32 key cache on a PyTorch device.
 

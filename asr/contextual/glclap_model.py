@@ -622,6 +622,21 @@ if nn is not None:
             timings["adapter_ms"] = adapter_ms
             return AudioEncoding(frames.detach().float(), timings)
 
+        def encode_qwen_post_projector_pcm(self, pcm16k: Sequence[float]) -> Any:
+            """Return frozen Qwen post-projector frames with shape ``[T,1024]``."""
+            if not pcm16k:
+                return torch.empty((0, 1024), device=self.device, dtype=self.dtype)
+            waveform = np.asarray(pcm16k, dtype=np.float32)
+            feature_batch = self.processor.feature_extractor(
+                [waveform], sampling_rate=self.sample_rate, padding=True,
+                return_attention_mask=True, return_tensors="pt",
+            )
+            input_features = feature_batch["input_features"][0].to(self.device, dtype=self.dtype)
+            feature_len = feature_batch["attention_mask"][0].to(self.device).sum().long().unsqueeze(0)
+            return self.model.encoder.extract_audio_features(
+                input_features, feature_len, measure_timing=False
+            ).post_projector.detach()
+
         def tokenize_texts(self, texts: Sequence[str]) -> tuple[Any, Any]:
             """Tokenize text variants without generation/chat special tokens."""
 

@@ -26,6 +26,19 @@ session:
   uncertainty_low: 0.45
   uncertainty_high: 0.75
   max_effective_context_ms: 2000
+  # New retrieval-snapshot injection remains opt-in for baseline parity.
+  enable_candidate_injection: false
+  enable_cross_attention_gate: false
+
+candidate_injection:
+  refresh_ms: 2000
+  max_candidates: 50
+  enter_threshold: 0.55
+  exit_threshold: 0.35
+  calibrator: null
+  enable_aut_residual_fusion: false
+  recent_audio_ms: 2000
+  left_overlap_ms: 200
 
 runtime:
   feed_step_ms: 100

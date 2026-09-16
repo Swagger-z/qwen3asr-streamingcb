@@ -32,6 +32,7 @@ class ScriptedBackend:
         context: str,
         prefix_text: str,
         logits_processor: Any | None = None,
+        candidate_snapshot: Any | None = None,
     ) -> BackendDecodeResult:
         if not self._hypotheses:
             raise AssertionError("no scripted hypothesis remains")
@@ -44,6 +45,7 @@ class ScriptedBackend:
                 "context": context,
                 "prefix_text": prefix_text,
                 "has_logits_processor": logits_processor is not None,
+                "candidate_snapshot": candidate_snapshot,
             }
         )
         return BackendDecodeResult(raw_text=hypothesis, text=hypothesis, language="test")

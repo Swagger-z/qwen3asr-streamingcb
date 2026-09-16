@@ -6,9 +6,12 @@ streaming API is exported below.
 
 from .contextual import (
     CandidateManager,
+    CandidateInjectionSnapshot,
     CommitController,
     ContextualSessionConfig,
     ContextualStreamingSession,
+    ContextBiasCrossAttention,
+    GLCLAPCandidateProvider,
     HotwordCatalog,
     HotwordEntry,
     SparseTokenBias,
@@ -17,9 +20,12 @@ from .contextual import (
 
 __all__ = [
     "CandidateManager",
+    "CandidateInjectionSnapshot",
     "CommitController",
     "ContextualSessionConfig",
     "ContextualStreamingSession",
+    "ContextBiasCrossAttention",
+    "GLCLAPCandidateProvider",
     "HotwordCatalog",
     "HotwordEntry",
     "SparseTokenBias",

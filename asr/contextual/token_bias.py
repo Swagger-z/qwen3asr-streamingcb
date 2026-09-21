@@ -70,7 +70,7 @@ class SparseTokenBias:
             node = trie.step(node, int(token_id))
         gates = gate_by_id or {}
         result: dict[int, float] = {}
-        for child_token, child_node in trie.nodes[node].children.items():
+        for child_token, child_node in trie.continuations(node).items():
             best = 0.0
             for hotword_id in trie.candidate_ids(child_node, limit=50):
                 confidence = max(0.0, min(1.0, float(confidence_by_id.get(hotword_id, 0.0))))
@@ -178,3 +178,57 @@ class VLLMTokenTrieLogitsProcessor:
     def is_argmax_invariant(self) -> bool:
         """Return false because biasing may change greedy output."""
         return False
+
+
+class TransformersTokenTrieLogitsProcessor:
+    """Apply request-local trie bonuses through the Transformers API.
+
+    ``input_ids`` has shape ``[B, prompt + generated]`` and ``scores`` has
+    shape ``[B, vocab]``.  Prompt tokens are removed before consulting the
+    trie, so chat instructions and audio placeholders can never activate a
+    hotword path.  One immutable request processor is required per batch row;
+    beam expansion is intentionally unsupported because the formal offline
+    experiments use deterministic greedy decoding.
+    """
+
+    def __init__(self, processors: VLLMTokenTrieLogitsProcessor |
+                 Sequence[VLLMTokenTrieLogitsProcessor],
+                 prompt_lengths: int | Sequence[int]) -> None:
+        if isinstance(processors, VLLMTokenTrieLogitsProcessor):
+            processors = (processors,)
+        if isinstance(prompt_lengths, int):
+            prompt_lengths = (prompt_lengths,)
+        self.processors = tuple(processors)
+        self.prompt_lengths = tuple(int(value) for value in prompt_lengths)
+        if not self.processors or len(self.processors) != len(self.prompt_lengths):
+            raise ValueError("one processor and prompt length are required per batch row")
+        if any(value < 0 for value in self.prompt_lengths):
+            raise ValueError("prompt lengths must be non-negative")
+
+    @property
+    def enabled(self) -> bool:
+        """Whether any row can change a token logit."""
+        return any(processor.enabled for processor in self.processors)
+
+    def __call__(self, input_ids: Any, scores: Any) -> Any:
+        """Return scores with sparse bonuses applied in place."""
+        if not self.enabled:
+            return scores
+        if getattr(input_ids, "ndim", None) != 2 or getattr(scores, "ndim", None) != 2:
+            raise ValueError("expected input_ids[B,L] and scores[B,V]")
+        batch = int(input_ids.shape[0])
+        if int(scores.shape[0]) != batch or batch != len(self.processors):
+            raise ValueError("batch size must match request-local processors")
+        for row, (processor, prompt_length) in enumerate(
+                zip(self.processors, self.prompt_lengths)):
+            length = int(input_ids.shape[1])
+            if prompt_length > length:
+                raise ValueError("prompt length exceeds current input length")
+            if not processor.enabled:
+                continue
+            generated = input_ids[row, prompt_length:].tolist()
+            for token_id, bonus in processor.bonuses(generated).items():
+                if token_id < 0 or token_id >= int(scores.shape[1]):
+                    raise ValueError(f"biased token ID outside vocabulary: {token_id}")
+                scores[row, token_id] = scores[row, token_id] + bonus
+        return scores

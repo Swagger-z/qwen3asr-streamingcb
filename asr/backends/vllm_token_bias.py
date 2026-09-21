@@ -30,7 +30,7 @@ class _RequestTokenBias:
         node = 0
         for token_id in (*self.seed_token_ids, *output_ids):
             node = self.trie.step(node, int(token_id))
-        for child_token, child_node in self.trie.nodes[node].children.items():
+        for child_token, child_node in self.trie.continuations(node).items():
             bonus = max(
                 (self.bonus_by_id.get(item, 0.0) for item in self.trie.candidate_ids(child_node, limit=50)),
                 default=0.0,

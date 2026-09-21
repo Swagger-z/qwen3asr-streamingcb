@@ -25,6 +25,20 @@ class VLLMTokenBiasContractTests(unittest.TestCase):
         request([], logits)
         self.assertEqual(logits[11], 2.5)
 
+    def test_failure_link_continuation_can_restart_another_path(self) -> None:
+        request = _RequestTokenBias({
+            "paths": [
+                {"token_ids": [10, 11], "candidate_id": "x"},
+                {"token_ids": [20, 21], "candidate_id": "y"},
+            ],
+            "bonus_by_id": {"x": 2.0, "y": 3.0},
+            "max_hotword_tokens": 2,
+        })
+        logits = [0.0] * 32
+        request([10], logits)
+        self.assertEqual(logits[11], 2.0)
+        self.assertEqual(logits[20], 3.0)
+
 
 if __name__ == "__main__":
     unittest.main()

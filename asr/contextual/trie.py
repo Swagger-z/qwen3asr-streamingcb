@@ -87,6 +87,26 @@ class TokenTrie:
 
         return self.nodes[node_index].children.get(symbol)
 
+    def continuations(self, node_index: int) -> dict[Hashable, int]:
+        """Return all one-symbol AC transitions that can continue or restart.
+
+        A next symbol may extend the current prefix or follow any failure-link
+        suffix, including a new path from the root.  Direct-child enumeration
+        alone misses the latter while the automaton is inside another prefix.
+        """
+        if not self._built:
+            self.build_failure_links()
+        if node_index < 0 or node_index >= len(self.nodes):
+            raise ValueError("node index outside trie")
+        symbols: set[Hashable] = set()
+        cursor = node_index
+        while True:
+            symbols.update(self.nodes[cursor].children)
+            if cursor == 0:
+                break
+            cursor = self.nodes[cursor].failure
+        return {symbol: self.step(node_index, symbol) for symbol in symbols}
+
     def output_ids(self, node_index: int) -> tuple[str, ...]:
         """Return terminal IDs matched at an AC state."""
 
